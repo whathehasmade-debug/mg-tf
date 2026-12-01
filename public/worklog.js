@@ -7,6 +7,8 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY)
 const $ = id => document.getElementById(id)
 let entries = []
 let mode = 'all'
+let reordering = false
+let draggedId = null
 const dialog = $('worklogDialog')
 
 async function init() {
@@ -48,6 +50,22 @@ function visibleEntries() {
   })
 }
 
+function orderedWeek(items) {
+  return [...items].sort((a, b) => (a.display_order ?? Number.MAX_SAFE_INTEGER) - (b.display_order ?? Number.MAX_SAFE_INTEGER))
+}
+
+function sameStatus(a, b) {
+  return !!a.completed === !!b.completed
+}
+
+function sameWeek(a, b) {
+  return !a.pinned && !b.pinned && a.week_start === b.week_start && a.week_end === b.week_end
+}
+
+function canReorder() {
+  return !reordering && !$('worklogSearch').value.trim()
+}
+
 function render() {
   const visible = visibleEntries()
   const ongoing = visible.filter(e => e.pinned)
@@ -55,7 +73,7 @@ function render() {
 
   $('ongoingWrap').classList.toggle('hidden', ongoing.length === 0)
   $('ongoingCount').textContent = ongoing.length ? ongoing.length + '건' : ''
-  $('ongoingRows').innerHTML = ongoing.map(taskRow).join('')
+  $('ongoingRows').innerHTML = ongoing.map(e => taskRow(e)).join('')
 
   const groups = new Map()
   normal.forEach(e => {
@@ -67,14 +85,22 @@ function render() {
   $('weekGroups').innerHTML = [...groups.entries()].map(([key, items]) => {
     const [start, end] = key.split('|')
     // Keep the original order within each status, with unfinished tasks first.
-    const sortedItems = [...items.filter(e => !e.completed), ...items.filter(e => e.completed)]
+    const ordered = orderedWeek(items)
+    const pending = ordered.filter(e => !e.completed)
+    const completed = ordered.filter(e => e.completed)
+    const sortedItems = [...pending, ...completed]
     return '<section class="week-section">' +
       '<div class="week-head"><h2>' + weekLabel(start, end) + '</h2><div style="display:flex;align-items:center;gap:10px"><label class="check" style="font-size:12px"><input class="week-select-all" type="checkbox" data-week="' + esc(key) + '"' + (items.length && items.every(x => x.completed) ? ' checked' : '') + ' /> 전체선택</label><span class="week-count">' + items.length + '건</span></div></div>' +
-      '<div class="task-list">' + sortedItems.map(taskRow).join('') + '</div>' +
+      '<div class="task-list">' + sortedItems.map(e => {
+        const peers = e.completed ? completed : pending
+        const position = peers.indexOf(e)
+        return taskRow(e, { up: position > 0, down: position < peers.length - 1 })
+      }).join('') + '</div>' +
     '</section>'
   }).join('')
 
   document.querySelectorAll('.task-check').forEach(input => {
+    input.disabled = reordering
     input.addEventListener('click', e => e.stopPropagation())
     input.addEventListener('change', () => toggleComplete(input.dataset.id, input.checked))
   })
@@ -85,19 +111,139 @@ function render() {
     const [start, end] = input.dataset.week.split('|')
     const weekItems = normal.filter(e => e.week_start === start && e.week_end === end)
     const doneCount = weekItems.filter(e => e.completed).length
+    input.disabled = reordering
     input.indeterminate = doneCount > 0 && doneCount < weekItems.length
     input.addEventListener('change', () => toggleWeek(start, end, input.checked))
   })
 
+  $('newTaskBtn').disabled = reordering
+  bindReorderControls()
   $('worklogEmpty').classList.toggle('hidden', visible.length > 0)
 }
 
-function taskRow(e) {
-  return '<div class="task-row ' + (e.completed ? 'completed' : '') + '">' +
+function taskRow(e, moves = null) {
+  const enabled = moves && canReorder()
+  const title = $('worklogSearch').value.trim() ? '검색을 해제하면 순서를 변경할 수 있습니다' : '같은 주차·완료 상태 안에서 순서를 변경합니다'
+  const controls = moves ? '<div class="task-controls" title="' + esc(title) + '">' +
+    '<span class="drag-handle" draggable="' + Boolean(enabled && (moves.up || moves.down)) + '" aria-hidden="true">⠿</span>' +
+    '<button type="button" class="task-move" data-direction="up" aria-label="업무 위로 이동" title="위로 이동"' + (enabled && moves.up ? '' : ' disabled') + '>↑</button>' +
+    '<button type="button" class="task-move" data-direction="down" aria-label="업무 아래로 이동" title="아래로 이동"' + (enabled && moves.down ? '' : ' disabled') + '>↓</button>' +
+    '</div>' : ''
+  return '<div class="task-row ' + (e.completed ? 'completed' : '') + '" data-task-id="' + esc(e.id) + '">' +
     '<input class="task-check" type="checkbox" data-id="' + esc(e.id) + '"' + (e.completed ? ' checked' : '') + ' />' +
     '<div class="task-content" data-id="' + esc(e.id) + '">' + esc(e.content) + '</div>' +
-    '<div class="task-meta">' + (e.pinned ? '<span class="pin-badge">계속 확인</span>' : '') + '</div>' +
+    '<div class="task-meta">' + (e.pinned ? '<span class="pin-badge">계속 확인</span>' : controls) + '</div>' +
   '</div>'
+}
+
+function weekFor(entry) {
+  return orderedWeek(entries.filter(e => sameWeek(e, entry)))
+}
+
+function reorderedWeek(week, sourceId, targetId, after) {
+  const source = week.find(e => e.id === sourceId)
+  const target = week.find(e => e.id === targetId)
+  if (!source || !target || source === target || !sameStatus(source, target)) return null
+  const peers = week.filter(e => sameStatus(e, source))
+  const moved = peers.filter(e => e !== source)
+  moved.splice(moved.indexOf(target) + (after ? 1 : 0), 0, source)
+  let i = 0
+  const next = week.map(e => sameStatus(e, source) ? moved[i++] : e)
+  return next.every((e, index) => e === week[index]) ? null : next
+}
+
+async function moveTask(sourceId, targetId, after, focusDirection = null) {
+  if (!canReorder()) return
+  const source = entries.find(e => e.id === sourceId)
+  const target = entries.find(e => e.id === targetId)
+  if (!source || !target || !sameWeek(source, target)) return
+  const next = reorderedWeek(weekFor(source), sourceId, targetId, after)
+  if (!next) return
+
+  reordering = true
+  render()
+  try {
+    const { error } = await supabase.rpc('reorder_worklog_week', {
+      p_week_start: source.week_start,
+      p_week_end: source.week_end,
+      p_ids: next.map(e => e.id)
+    })
+    if (error) throw error
+    next.forEach((e, index) => { e.display_order = index + 1 })
+  } catch (error) {
+    console.error(error)
+    alert('업무 순서 저장에 실패했습니다. 다시 시도해 주세요.')
+  } finally {
+    reordering = false
+    render()
+    if (focusDirection) {
+      const row = [...document.querySelectorAll('.task-row')].find(el => el.dataset.taskId === sourceId)
+      const button = row?.querySelector('.task-move[data-direction="' + focusDirection + '"]')
+      if (button && !button.disabled) button.focus()
+    }
+  }
+}
+
+function clearDrag() {
+  draggedId = null
+  document.querySelectorAll('.task-row.dragging, .task-row.drop-before, .task-row.drop-after').forEach(el => {
+    el.classList.remove('dragging', 'drop-before', 'drop-after')
+  })
+}
+
+function bindReorderControls() {
+  document.querySelectorAll('#weekGroups .task-row').forEach(row => {
+    const id = row.dataset.taskId
+    const handle = row.querySelector('.drag-handle')
+    row.querySelectorAll('.task-move').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!canReorder()) return
+        const task = entries.find(e => e.id === id)
+        if (!task) return
+        const peers = weekFor(task).filter(e => sameStatus(e, task))
+        const direction = btn.dataset.direction
+        const adjacent = peers[peers.indexOf(task) + (direction === 'up' ? -1 : 1)]
+        if (adjacent) moveTask(id, adjacent.id, direction === 'down', direction)
+      })
+    })
+    if (!handle) return
+    handle.addEventListener('dragstart', event => {
+      if (!canReorder() || !handle.draggable) { event.preventDefault(); return }
+      draggedId = id
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('text/plain', id)
+      row.classList.add('dragging')
+    })
+    handle.addEventListener('dragend', clearDrag)
+    function validTarget() {
+      if (!draggedId || draggedId === id || !canReorder()) return false
+      const source = entries.find(e => e.id === draggedId)
+      const target = entries.find(e => e.id === id)
+      return source && target && sameWeek(source, target) && sameStatus(source, target)
+    }
+    function isAfter(event) {
+      const rect = row.getBoundingClientRect()
+      return event.clientY >= rect.top + rect.height / 2
+    }
+    row.addEventListener('dragover', event => {
+      if (!validTarget()) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+      document.querySelectorAll('.drop-before, .drop-after').forEach(el => el.classList.remove('drop-before', 'drop-after'))
+      row.classList.add(isAfter(event) ? 'drop-after' : 'drop-before')
+    })
+    row.addEventListener('dragleave', event => {
+      if (!row.contains(event.relatedTarget)) row.classList.remove('drop-before', 'drop-after')
+    })
+    row.addEventListener('drop', event => {
+      if (!validTarget()) return
+      event.preventDefault()
+      const sourceId = draggedId
+      const after = isAfter(event)
+      clearDrag()
+      moveTask(sourceId, id, after)
+    })
+  })
 }
 
 async function toggleWeek(start, end, completed) {
@@ -182,6 +328,7 @@ function openNew() {
 }
 
 function openTask(id) {
+  if (reordering) return
   const e = entries.find(x => x.id === id)
   if (!e) return
 
@@ -217,6 +364,10 @@ $('worklogForm').addEventListener('submit', async e => {
 
   let result
   if (id) {
+    const prior = entries.find(e => e.id === id)
+    if (prior && (prior.week_start !== payload.week_start || prior.week_end !== payload.week_end || prior.pinned !== payload.pinned)) {
+      payload.display_order = null
+    }
     result = await supabase.from('worklog_entries').update(payload).eq('id', id)
   } else {
     result = await supabase.from('worklog_entries').insert(payload)
