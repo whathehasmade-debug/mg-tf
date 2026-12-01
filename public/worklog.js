@@ -124,10 +124,9 @@ function render() {
 function taskRow(e, moves = null) {
   const enabled = moves && canReorder()
   const title = $('worklogSearch').value.trim() ? '검색을 해제하면 순서를 변경할 수 있습니다' : '같은 주차·완료 상태 안에서 순서를 변경합니다'
+  const draggable = Boolean(enabled && (moves.up || moves.down))
   const controls = moves ? '<div class="task-controls" title="' + esc(title) + '">' +
-    '<span class="drag-handle" draggable="' + Boolean(enabled && (moves.up || moves.down)) + '" aria-hidden="true">⠿</span>' +
-    '<button type="button" class="task-move" data-direction="up" aria-label="업무 위로 이동" title="위로 이동"' + (enabled && moves.up ? '' : ' disabled') + '>↑</button>' +
-    '<button type="button" class="task-move" data-direction="down" aria-label="업무 아래로 이동" title="아래로 이동"' + (enabled && moves.down ? '' : ' disabled') + '>↓</button>' +
+    '<span class="drag-handle" draggable="' + draggable + '" role="button" aria-label="업무 순서 이동 (방향키 또는 드래그)" aria-disabled="' + !draggable + '" tabindex="' + (draggable ? '0' : '-1') + '">⠿</span>' +
     '</div>' : ''
   return '<div class="task-row ' + (e.completed ? 'completed' : '') + '" data-task-id="' + esc(e.id) + '">' +
     '<input class="task-check" type="checkbox" data-id="' + esc(e.id) + '"' + (e.completed ? ' checked' : '') + ' />' +
@@ -152,7 +151,7 @@ function reorderedWeek(week, sourceId, targetId, after) {
   return next.every((e, index) => e === week[index]) ? null : next
 }
 
-async function moveTask(sourceId, targetId, after, focusDirection = null) {
+async function moveTask(sourceId, targetId, after, restoreFocus = false) {
   if (!canReorder()) return
   const source = entries.find(e => e.id === sourceId)
   const target = entries.find(e => e.id === targetId)
@@ -176,10 +175,10 @@ async function moveTask(sourceId, targetId, after, focusDirection = null) {
   } finally {
     reordering = false
     render()
-    if (focusDirection) {
+    if (restoreFocus) {
       const row = [...document.querySelectorAll('.task-row')].find(el => el.dataset.taskId === sourceId)
-      const button = row?.querySelector('.task-move[data-direction="' + focusDirection + '"]')
-      if (button && !button.disabled) button.focus()
+      const handle = row?.querySelector('.drag-handle')
+      if (handle?.draggable) handle.focus()
     }
   }
 }
@@ -195,18 +194,55 @@ function bindReorderControls() {
   document.querySelectorAll('#weekGroups .task-row').forEach(row => {
     const id = row.dataset.taskId
     const handle = row.querySelector('.drag-handle')
-    row.querySelectorAll('.task-move').forEach(btn => {
-      btn.addEventListener('click', () => {
-        if (!canReorder()) return
-        const task = entries.find(e => e.id === id)
-        if (!task) return
-        const peers = weekFor(task).filter(e => sameStatus(e, task))
-        const direction = btn.dataset.direction
-        const adjacent = peers[peers.indexOf(task) + (direction === 'up' ? -1 : 1)]
-        if (adjacent) moveTask(id, adjacent.id, direction === 'down', direction)
-      })
-    })
     if (!handle) return
+    handle.addEventListener('keydown', event => {
+      if (!handle.draggable || !canReorder() || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
+      event.preventDefault()
+      const task = entries.find(e => e.id === id)
+      if (!task) return
+      const peers = weekFor(task).filter(e => sameStatus(e, task))
+      const down = event.key === 'ArrowDown'
+      const adjacent = peers[peers.indexOf(task) + (down ? 1 : -1)]
+      if (adjacent) moveTask(id, adjacent.id, down, true)
+    })
+    // Native drag-and-drop is not available on all touch devices.
+    let touchPointer = null
+    handle.addEventListener('pointerdown', event => {
+      if (event.pointerType !== 'touch' || !handle.draggable || !canReorder()) return
+      event.preventDefault()
+      touchPointer = event.pointerId
+      handle.setPointerCapture(touchPointer)
+      draggedId = id
+      row.classList.add('dragging')
+    })
+    function touchTarget(event) {
+      const targetRow = document.elementFromPoint(event.clientX, event.clientY)?.closest('#weekGroups .task-row')
+      const target = entries.find(e => e.id === targetRow?.dataset.taskId)
+      const source = entries.find(e => e.id === id)
+      if (!targetRow || !source || !target || source === target || !sameWeek(source, target) || !sameStatus(source, target) || !canReorder()) return null
+      const rect = targetRow.getBoundingClientRect()
+      return { row: targetRow, id: target.id, after: event.clientY >= rect.top + rect.height / 2 }
+    }
+    handle.addEventListener('pointermove', event => {
+      if (touchPointer !== event.pointerId) return
+      const target = touchTarget(event)
+      document.querySelectorAll('.drop-before, .drop-after').forEach(el => el.classList.remove('drop-before', 'drop-after'))
+      if (target) target.row.classList.add(target.after ? 'drop-after' : 'drop-before')
+    })
+    handle.addEventListener('pointerup', event => {
+      if (touchPointer !== event.pointerId) return
+      const target = touchTarget(event)
+      touchPointer = null
+      clearDrag()
+      if (target) moveTask(id, target.id, target.after)
+    })
+    function cancelTouch(event) {
+      if (touchPointer !== event.pointerId) return
+      touchPointer = null
+      clearDrag()
+    }
+    handle.addEventListener('pointercancel', cancelTouch)
+    handle.addEventListener('lostpointercapture', cancelTouch)
     handle.addEventListener('dragstart', event => {
       if (!canReorder() || !handle.draggable) { event.preventDefault(); return }
       draggedId = id
