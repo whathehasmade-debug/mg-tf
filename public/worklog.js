@@ -66,9 +66,11 @@ function render() {
 
   $('weekGroups').innerHTML = [...groups.entries()].map(([key, items]) => {
     const [start, end] = key.split('|')
+    // Keep the original order within each status, with unfinished tasks first.
+    const sortedItems = [...items.filter(e => !e.completed), ...items.filter(e => e.completed)]
     return '<section class="week-section">' +
       '<div class="week-head"><h2>' + weekLabel(start, end) + '</h2><div style="display:flex;align-items:center;gap:10px"><label class="check" style="font-size:12px"><input class="week-select-all" type="checkbox" data-week="' + esc(key) + '"' + (items.length && items.every(x => x.completed) ? ' checked' : '') + ' /> 전체선택</label><span class="week-count">' + items.length + '건</span></div></div>' +
-      '<div class="task-list">' + items.map(taskRow).join('') + '</div>' +
+      '<div class="task-list">' + sortedItems.map(taskRow).join('') + '</div>' +
     '</section>'
   }).join('')
 
