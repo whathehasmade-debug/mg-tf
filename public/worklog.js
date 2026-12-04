@@ -90,7 +90,7 @@ function render() {
     const completed = ordered.filter(e => e.completed)
     const sortedItems = [...pending, ...completed]
     return '<section class="week-section">' +
-      '<div class="week-head"><h2>' + weekLabel(start, end) + '</h2><div style="display:flex;align-items:center;gap:10px"><label class="check" style="font-size:12px"><input class="week-select-all" type="checkbox" data-week="' + esc(key) + '"' + (items.length && items.every(x => x.completed) ? ' checked' : '') + ' /> 전체선택</label><span class="week-count">' + items.length + '건</span></div></div>' +
+      '<div class="week-head"><h2>' + weekLabel(start, end) + '</h2><div class="week-actions"><button type="button" class="week-add" data-week="' + esc(key) + '"' + (reordering ? ' disabled' : '') + '>+ 업무 추가</button><label class="check" style="font-size:12px"><input class="week-select-all" type="checkbox" data-week="' + esc(key) + '"' + (items.length && items.every(x => x.completed) ? ' checked' : '') + ' /> 전체선택</label><span class="week-count">' + items.length + '건</span></div></div>' +
       '<div class="task-list">' + sortedItems.map(e => {
         const peers = e.completed ? completed : pending
         const position = peers.indexOf(e)
@@ -116,6 +116,12 @@ function render() {
     input.addEventListener('change', () => toggleWeek(start, end, input.checked))
   })
 
+  document.querySelectorAll('.week-add').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const [start, end] = btn.dataset.week.split('|')
+      openNew(start, end)
+    })
+  })
   $('newTaskBtn').disabled = reordering
   bindReorderControls()
   $('worklogEmpty').classList.toggle('hidden', visible.length > 0)
@@ -335,32 +341,47 @@ async function toggleComplete(id, completed) {
   render()
 }
 
-function openNew() {
+function localDate(d) {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return y + '-' + m + '-' + day
+}
+
+function weekDates(value = new Date(), offset = 0) {
+  // Parse calendar dates locally to avoid a UTC date shift.
+  const monday = typeof value === 'string' ? new Date(value + 'T12:00:00') : new Date(value)
+  if (Number.isNaN(monday.getTime())) return null
+  const day = monday.getDay()
+  monday.setDate(monday.getDate() - ((day + 6) % 7) + offset * 7)
+  const friday = new Date(monday)
+  friday.setDate(monday.getDate() + 4)
+  return { start: localDate(monday), end: localDate(friday) }
+}
+
+function setWeek(start, end) {
+  $('wWeekStart').value = start
+  $('wWeekEnd').value = end
+}
+
+function setRelativeWeek(offset) {
+  const dates = weekDates(new Date(), offset)
+  if (dates) setWeek(dates.start, dates.end)
+}
+
+function openNew(start, end) {
+  if (reordering) return
   $('worklogForm').reset()
   $('wId').value = ''
   $('worklogDialogTitle').textContent = '업무 추가'
   $('deleteWorklogBtn').classList.add('hidden')
   $('worklogMsg').textContent = ''
 
-  const now = new Date()
-  const day = now.getDay()
-  const diffToMonday = day === 0 ? -6 : 1 - day
-  const monday = new Date(now)
-  monday.setDate(now.getDate() + diffToMonday)
-  const friday = new Date(monday)
-  friday.setDate(monday.getDate() + 4)
-
-  const localDate = d => {
-    const y = d.getFullYear()
-    const m = String(d.getMonth() + 1).padStart(2, '0')
-    const day = String(d.getDate()).padStart(2, '0')
-    return y + '-' + m + '-' + day
-  }
-
-  $('wWeekStart').value = localDate(monday)
-  $('wWeekEnd').value = localDate(friday)
+  if (start && end) setWeek(start, end)
+  else setRelativeWeek(0)
 
   dialog.showModal()
+  $('wContent').focus()
 }
 
 function openTask(id) {
@@ -444,7 +465,15 @@ document.querySelectorAll('.view-switch button').forEach(btn => {
 $('worklogSearch').addEventListener('input', render)
 
 
-$('newTaskBtn').addEventListener('click', openNew)
+$('newTaskBtn').addEventListener('click', () => openNew())
+$('wThisWeekBtn')?.addEventListener('click', () => setRelativeWeek(0))
+$('wNextWeekBtn')?.addEventListener('click', () => setRelativeWeek(1))
+$('wWeekStart').addEventListener('change', () => {
+  const value = $('wWeekStart').value
+  if (!value) return
+  const dates = weekDates(value)
+  if (dates) setWeek(dates.start, dates.end)
+})
 $('closeWorklogDialog').addEventListener('click', () => dialog.close())
 $('cancelWorklogBtn').addEventListener('click', () => dialog.close())
 $('logoutBtn').addEventListener('click', async () => {
