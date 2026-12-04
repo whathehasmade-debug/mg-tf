@@ -18,6 +18,12 @@
     .ongoing-section{border-style:dashed}
     .week-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:#f5f6f7;border-bottom:1px solid #e1e4e8}
     .week-head h2{font-size:15px;margin:0}
+    .week-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+    .week-add,.week-quick button{border:1px solid #d8dde3;background:#fff;color:#475569;border-radius:6px;padding:4px 8px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+    .week-add:hover:not(:disabled),.week-quick button:hover{border-color:#8cb7ef;color:#1762bd;background:#f0f6ff}
+    .week-add:disabled{opacity:.45;cursor:default}
+    .week-quick{display:flex;align-items:center;gap:6px;grid-column:1/-1;flex-wrap:wrap}
+    .week-quick-note{font-size:12px;color:#777}
     .week-count{font-size:12px;color:#777}
     .task-list{display:flex;flex-direction:column}
     .task-row{display:grid;grid-template-columns:28px 1fr auto;align-items:center;gap:6px;min-height:38px;padding:5px 10px;border-bottom:1px solid #edf0f2}
@@ -100,6 +106,7 @@
       </div>
       <input id="wId" type="hidden" />
       <div class="form-grid">
+        <div class="week-quick"><button type="button" id="wThisWeekBtn">이번 주</button><button type="button" id="wNextWeekBtn">다음 주</button><span class="week-quick-note">시작일에서 날짜를 고르면 해당 주가 자동 설정됩니다.</span></div>
         <label>주 시작일<input id="wWeekStart" type="date" required /></label>
         <label>주 종료일<input id="wWeekEnd" type="date" required /></label>
         <label class="full">업무 내용<textarea id="wContent" required></textarea></label>
@@ -116,6 +123,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="./worklog.js?v=20261201-drag-only"></script>
+  <script type="module" src="./worklog.js?v=20261204-week-select"></script>
 </body>
 </html>
